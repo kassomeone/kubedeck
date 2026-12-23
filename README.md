@@ -40,6 +40,8 @@ A modern **PySide6** desktop Kubernetes client with built-in **SSH bastion (jump
 pip install -r requirements.txt
 ```
 
+No `pip` access inside your org? See **[WHEEL_LINKS.md](WHEEL_LINKS.md)** for direct `.whl` download links (including all transitive dependencies and SHA-256 checksums) for offline installation.
+
 ## Run
 
 ```bash

@@ -1,0 +1,5 @@
+PySide6>=6.5
+PyYAML>=6.0
+# Optional: for built-in pure-Python SSH tunneling & password auth.
+# The app also works without paramiko using your system OpenSSH (`ssh`) binary.
+paramiko>=3.0

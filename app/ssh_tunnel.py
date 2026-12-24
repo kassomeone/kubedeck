@@ -176,6 +176,59 @@ class JumpHostSession:
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         return client
 
+    def _load_pkey(self, key_path: str, passphrase: Optional[str]):
+        """Try loading a private key across Ed25519, RSA, and ECDSA formats."""
+        assert paramiko is not None
+        expanded = os.path.expanduser(key_path)
+        last_exc: Optional[Exception] = None
+        for cls_name in ("Ed25519Key", "RSAKey", "ECDSAKey"):
+            cls = getattr(paramiko, cls_name, None)
+            if cls is None:
+                continue
+            try:
+                return cls.from_private_key_file(expanded, password=passphrase or None)
+            except Exception as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+        raise ValueError(f"Unsupported key format: {expanded}")
+
+    def _build_auth_kwargs(
+        self,
+        host: str,
+        port: int,
+        user: str,
+        key_path: str,
+        password: Optional[str],
+        sock=None,
+    ) -> dict:
+        has_explicit_key = bool(key_path and key_path.strip())
+        # When password is provided without an explicit key file, avoid letting
+        # stale/legacy RSA keys in ~/.ssh abort authentication.
+        use_discovery = bool(has_explicit_key or not password)
+        kwargs = {
+            "hostname": host,
+            "port": port,
+            "timeout": 20,
+            "allow_agent": bool(self.profile.use_ssh_agent) and use_discovery,
+            "look_for_keys": use_discovery and not has_explicit_key,
+        }
+        if sock is not None:
+            kwargs["sock"] = sock
+        if user:
+            kwargs["username"] = user
+        if password:
+            kwargs["password"] = password
+        if self.key_passphrase:
+            kwargs["passphrase"] = self.key_passphrase
+        if has_explicit_key:
+            try:
+                kwargs["pkey"] = self._load_pkey(key_path.strip(), self.key_passphrase)
+            except Exception as exc:
+                if not password:
+                    raise RuntimeError(f"Could not load SSH private key '{key_path}': {exc}") from exc
+        return kwargs
+
     def _connect_paramiko(self) -> None:
         assert paramiko is not None
         sock = None
@@ -193,23 +246,9 @@ class JumpHostSession:
                 if not j_host:
                     raise ValueError("Jump host address is invalid.")
                 jump_client = self._make_paramiko_client()
-                j_kwargs = {
-                    "hostname": j_host,
-                    "port": j_port,
-                    "timeout": 20,
-                    "allow_agent": bool(self.profile.use_ssh_agent),
-                    "look_for_keys": True,
-                }
-                if j_user:
-                    j_kwargs["username"] = j_user
                 j_key = self.profile.proxy_jump_key_path.strip() or self.profile.ssh_key_path.strip()
-                if j_key:
-                    j_kwargs["key_filename"] = os.path.expanduser(j_key)
                 j_pw = self.jump_password if self.jump_password is not None else self.password
-                if j_pw:
-                    j_kwargs["password"] = j_pw
-                if self.key_passphrase:
-                    j_kwargs["passphrase"] = self.key_passphrase
+                j_kwargs = self._build_auth_kwargs(j_host, j_port, j_user, j_key, j_pw)
 
                 try:
                     jump_client.connect(**j_kwargs)
@@ -236,23 +275,14 @@ class JumpHostSession:
 
             # Hop 2 (or direct Hop 1 if no jump host): connect to Target Server
             client = self._make_paramiko_client()
-            kwargs = {
-                "hostname": target_host,
-                "port": target_port,
-                "timeout": 20,
-                "allow_agent": bool(self.profile.use_ssh_agent),
-                "look_for_keys": True,
-            }
-            if sock is not None:
-                kwargs["sock"] = sock
-            if self.profile.ssh_user:
-                kwargs["username"] = self.profile.ssh_user
-            if self.profile.ssh_key_path:
-                kwargs["key_filename"] = os.path.expanduser(self.profile.ssh_key_path)
-            if self.password:
-                kwargs["password"] = self.password
-            if self.key_passphrase:
-                kwargs["passphrase"] = self.key_passphrase
+            kwargs = self._build_auth_kwargs(
+                target_host,
+                target_port,
+                self.profile.ssh_user,
+                self.profile.ssh_key_path.strip(),
+                self.password,
+                sock=sock,
+            )
 
             try:
                 client.connect(**kwargs)

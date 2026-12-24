@@ -39,16 +39,74 @@ jobs:
             --hidden-import PySide6.QtSvg `
             main.py
 
-      - name: Upload EXE workflow artifact
+      - name: Upload unsigned EXE artifact
+        id: upload-unsigned
         uses: actions/upload-artifact@v4
         with:
-          name: Podline-Windows
+          name: Podline-Windows-Unsigned
           path: dist/Podline.exe
+          if-no-files-found: error
+
+      - name: Check SignPath configuration
+        id: signpath-check
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG_ID: ${{ vars.SIGNPATH_ORG_ID }}
+        run: |
+          if ($env:SIGNPATH_API_TOKEN -and $env:SIGNPATH_ORG_ID) {
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            Write-Warning "SignPath not configured (set SIGNPATH_API_TOKEN secret and SIGNPATH_ORG_ID repo variable). Release will attach unsigned Podline.exe."
+          }
+
+      - name: Sign Podline.exe via SignPath
+        if: steps.signpath-check.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'podline' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist-signed
+
+      - name: Verify Authenticode signature
+        if: steps.signpath-check.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $exe = "dist-signed/Podline.exe"
+          if (-not (Test-Path $exe)) { throw "Signed executable not found at $exe" }
+          $sig = Get-AuthenticodeSignature -FilePath $exe
+          Write-Host "Signature Status: $($sig.Status)"
+          Write-Host "Signer Subject:   $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne "Valid") {
+            throw "Invalid Authenticode signature: $($sig.StatusMessage)"
+          }
+
+      - name: Select release executable
+        id: release-file
+        shell: pwsh
+        run: |
+          if ("${{ steps.signpath-check.outputs.enabled }}" -eq "true" -and (Test-Path "dist-signed/Podline.exe")) {
+            "path=dist-signed/Podline.exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "path=dist/Podline.exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Upload final signed EXE artifact
+        if: steps.signpath-check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Podline-Windows-Signed
+          path: dist-signed/Podline.exe
           if-no-files-found: error
 
       - name: Create GitHub Release and attach EXE
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Podline.exe
+          files: ${{ steps.release-file.outputs.path }}
           generate_release_notes: true

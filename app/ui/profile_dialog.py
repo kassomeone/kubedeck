@@ -431,13 +431,17 @@ class ProfileManagerDialog(QDialog):
         return p
 
     def _save_and_connect(self) -> None:
+        # Capture session secrets BEFORE _save_current() reloads the list and clears fields!
+        password = self.password_edit.text() or None
+        jump_password = self.jump_password_edit.text() or None
+        passphrase = self.passphrase_edit.text() or None
         p = self._save_current()
         if not p:
             return
         self.chosen_profile = p
-        self.chosen_password = self.password_edit.text() or None
-        self.chosen_jump_password = self.jump_password_edit.text() or None
-        self.chosen_passphrase = self.passphrase_edit.text() or None
+        self.chosen_password = password
+        self.chosen_jump_password = jump_password
+        self.chosen_passphrase = passphrase
         self.accept()
 
     def _browse_ssh_key(self) -> None:

@@ -193,46 +193,123 @@ class JumpHostSession:
             raise last_exc
         raise ValueError(f"Unsupported key format: {expanded}")
 
-    def _build_auth_kwargs(
+    def _connect_hop(
         self,
         host: str,
         port: int,
         user: str,
         key_path: str,
         password: Optional[str],
-        sock=None,
-    ) -> dict:
-        has_explicit_key = bool(key_path and key_path.strip())
-        # When password is provided without an explicit key file, avoid letting
-        # stale/legacy RSA keys in ~/.ssh abort authentication.
-        use_discovery = bool(has_explicit_key or not password)
-        kwargs = {
-            "hostname": host,
-            "port": port,
-            "timeout": 20,
-            "allow_agent": bool(self.profile.use_ssh_agent) and use_discovery,
-            "look_for_keys": use_discovery and not has_explicit_key,
-        }
-        if sock is not None:
-            kwargs["sock"] = sock
-        if user:
-            kwargs["username"] = user
-        if password:
-            kwargs["password"] = password
-        if self.key_passphrase:
-            kwargs["passphrase"] = self.key_passphrase
-        if has_explicit_key:
+        label: str,
+        sock_factory=None,
+    ):
+        """Connect one SSH hop, gracefully trying publickey -> password -> keyboard-interactive.
+
+        Accepts an optional `sock_factory` callable so each auth retry over a jump host
+        gets a fresh `direct-tcpip` channel if the previous attempt closed it.
+        """
+        assert paramiko is not None
+        has_key = bool(key_path and key_path.strip())
+        pkey = None
+        if has_key:
             try:
-                kwargs["pkey"] = self._load_pkey(key_path.strip(), self.key_passphrase)
+                pkey = self._load_pkey(key_path.strip(), self.key_passphrase)
             except Exception as exc:
                 if not password:
-                    raise RuntimeError(f"Could not load SSH private key '{key_path}': {exc}") from exc
-        return kwargs
+                    raise RuntimeError(f"{label} ({host}:{port}) could not load key '{key_path}': {exc}") from exc
+
+        def _make_kwargs():
+            kw = {
+                "hostname": host,
+                "port": port,
+                "timeout": 20,
+                "allow_agent": False,
+                "look_for_keys": False,
+            }
+            if sock_factory is not None:
+                kw["sock"] = sock_factory()
+            if user:
+                kw["username"] = user
+            return kw
+
+        errors: List[str] = []
+
+        # Attempt 1: explicit private key (if loaded)
+        if pkey is not None:
+            client = self._make_paramiko_client()
+            try:
+                client.connect(**_make_kwargs(), pkey=pkey)
+                return client
+            except Exception as exc:
+                errors.append(f"key: {exc}")
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+        # Attempt 2: password auth (if provided)
+        if password:
+            client = self._make_paramiko_client()
+            try:
+                client.connect(**_make_kwargs(), password=password)
+                return client
+            except Exception as exc:
+                errors.append(f"password: {exc}")
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+            # Attempt 3: PAM / AD keyboard-interactive auth using the same password
+            transport = None
+            try:
+                if sock_factory is not None:
+                    transport = paramiko.Transport(sock_factory())
+                else:
+                    raw_sock = socket.create_connection((host, port), timeout=20)
+                    transport = paramiko.Transport(raw_sock)
+                transport.start_client(timeout=20)
+
+                def _kbd_handler(_title, _instructions, prompt_list):
+                    return [password for _prompt, _echo in prompt_list]
+
+                transport.auth_interactive(user or "", _kbd_handler)
+                if transport.is_authenticated():
+                    client = self._make_paramiko_client()
+                    client._transport = transport
+                    return client
+                transport.close()
+            except Exception as exc:
+                errors.append(f"keyboard-interactive: {exc}")
+                if transport is not None:
+                    try:
+                        transport.close()
+                    except Exception:
+                        pass
+
+        # Attempt 4: fallback to SSH agent / default keys if neither succeeded
+        if not has_key and not password:
+            client = self._make_paramiko_client()
+            try:
+                kw = _make_kwargs()
+                kw["allow_agent"] = bool(self.profile.use_ssh_agent)
+                kw["look_for_keys"] = True
+                client.connect(**kw)
+                return client
+            except Exception as exc:
+                errors.append(f"agent/default-keys: {exc}")
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+        detail = "; ".join(errors) if errors else "No authentication method available"
+        raise RuntimeError(f"{label} ({host}:{port}) connection failed: {detail}")
 
     def _connect_paramiko(self) -> None:
         assert paramiko is not None
-        sock = None
         jump_client = None
+        sock_factory = None
         target_host = self.profile.ssh_host.strip()
         target_port = int(self.profile.ssh_port or 22)
 
@@ -245,15 +322,16 @@ class JumpHostSession:
                 )
                 if not j_host:
                     raise ValueError("Jump host address is invalid.")
-                jump_client = self._make_paramiko_client()
                 j_key = self.profile.proxy_jump_key_path.strip() or self.profile.ssh_key_path.strip()
                 j_pw = self.jump_password if self.jump_password is not None else self.password
-                j_kwargs = self._build_auth_kwargs(j_host, j_port, j_user, j_key, j_pw)
-
-                try:
-                    jump_client.connect(**j_kwargs)
-                except Exception as exc:
-                    raise RuntimeError(f"Jump host ({j_host}:{j_port}) connection failed: {exc}") from exc
+                jump_client = self._connect_hop(
+                    j_host,
+                    j_port,
+                    j_user,
+                    j_key,
+                    j_pw,
+                    label="Jump host",
+                )
 
                 j_transport = jump_client.get_transport()
                 if j_transport is None or not j_transport.is_active():
@@ -261,35 +339,31 @@ class JumpHostSession:
                 if self.profile.keepalive_seconds > 0:
                     j_transport.set_keepalive(int(self.profile.keepalive_seconds))
 
-                try:
-                    sock = j_transport.open_channel(
-                        "direct-tcpip",
-                        (target_host, target_port),
-                        ("127.0.0.1", 0),
-                    )
-                except Exception as exc:
-                    raise RuntimeError(
-                        f"Jump host connected, but failed to reach target server "
-                        f"({target_host}:{target_port}): {exc}"
-                    ) from exc
+                def _open_target_channel():
+                    try:
+                        return j_transport.open_channel(
+                            "direct-tcpip",
+                            (target_host, target_port),
+                            ("127.0.0.1", 0),
+                        )
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"Jump host connected, but failed to reach target server "
+                            f"({target_host}:{target_port}): {exc}"
+                        ) from exc
+
+                sock_factory = _open_target_channel
 
             # Hop 2 (or direct Hop 1 if no jump host): connect to Target Server
-            client = self._make_paramiko_client()
-            kwargs = self._build_auth_kwargs(
+            client = self._connect_hop(
                 target_host,
                 target_port,
                 self.profile.ssh_user,
                 self.profile.ssh_key_path.strip(),
                 self.password,
-                sock=sock,
+                label="Target server",
+                sock_factory=sock_factory,
             )
-
-            try:
-                client.connect(**kwargs)
-            except Exception as exc:
-                raise RuntimeError(
-                    f"Target server ({target_host}:{target_port}) connection failed: {exc}"
-                ) from exc
 
             transport = client.get_transport()
             if transport and self.profile.keepalive_seconds > 0:

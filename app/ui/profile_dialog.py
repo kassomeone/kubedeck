@@ -225,6 +225,16 @@ class ProfileManagerDialog(QDialog):
         self.passphrase_edit.setPlaceholderText("Optional")
         ssh_layout.addWidget(self.passphrase_edit, 8, 2)
 
+        ssh_layout.addWidget(self._field_label("Jump Key Path (optional)"), 9, 0, 1, 2)
+        jkey_row = QHBoxLayout()
+        self.jump_key_edit = QLineEdit()
+        self.jump_key_edit.setPlaceholderText("Blank = reuse server key path")
+        browse_jkey_btn = QPushButton("Browse...")
+        browse_jkey_btn.clicked.connect(self._browse_jump_key)
+        jkey_row.addWidget(self.jump_key_edit, 1)
+        jkey_row.addWidget(browse_jkey_btn)
+        ssh_layout.addLayout(jkey_row, 10, 0, 1, 2)
+
         flags_row = QHBoxLayout()
         self.agent_check = QCheckBox("Use SSH Agent / default keys")
         self.agent_check.setChecked(True)
@@ -232,7 +242,7 @@ class ProfileManagerDialog(QDialog):
         flags_row.addWidget(self.agent_check)
         flags_row.addWidget(self.strict_check)
         flags_row.addStretch()
-        ssh_layout.addLayout(flags_row, 9, 0, 1, 3)
+        ssh_layout.addLayout(flags_row, 11, 0, 1, 3)
         f.addWidget(self.ssh_section)
 
         # Kubeconfig Section
@@ -360,6 +370,7 @@ class ProfileManagerDialog(QDialog):
         self.ssh_port_spin.setValue(int(p.ssh_port or 22))
         self.ssh_user_edit.setText(p.ssh_user)
         self.ssh_key_edit.setText(p.ssh_key_path)
+        self.jump_key_edit.setText(p.proxy_jump_key_path)
         self.proxy_jump_edit.setText(p.proxy_jump)
         self.agent_check.setChecked(p.use_ssh_agent)
         self.strict_check.setChecked(p.strict_host_key)
@@ -384,6 +395,7 @@ class ProfileManagerDialog(QDialog):
             ssh_key_path=self.ssh_key_edit.text().strip(),
             use_ssh_agent=self.agent_check.isChecked(),
             proxy_jump=self.proxy_jump_edit.text().strip(),
+            proxy_jump_key_path=self.jump_key_edit.text().strip(),
             remote_kubeconfig=self.remote_kc_edit.text().strip() or "~/.kube/config",
             local_kubeconfig=self.local_kc_edit.text().strip() or "~/.kube/config",
             default_namespace=self.default_ns_edit.text().strip() or "default",
@@ -432,6 +444,11 @@ class ProfileManagerDialog(QDialog):
         path, _ = QFileDialog.getOpenFileName(self, "Select SSH Private Key")
         if path:
             self.ssh_key_edit.setText(path)
+
+    def _browse_jump_key(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Select Jump Host Private Key")
+        if path:
+            self.jump_key_edit.setText(path)
 
     def _browse_local_kc(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Select Local Kubeconfig")

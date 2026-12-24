@@ -239,6 +239,7 @@ class K8sClient:
         profile: ConnectionProfile,
         password: Optional[str] = None,
         key_passphrase: Optional[str] = None,
+        jump_password: Optional[str] = None,
     ) -> Tuple[str, List[ClusterEndpoint]]:
         self.disconnect()
         self.profile = profile
@@ -255,8 +256,13 @@ class K8sClient:
             self.tunnel_info = f"Local: {kc_path}"
             return self.current_context, eps
 
-        # Jump-host modes ("remote_ssh" or "ssh_tunnel")
-        ssh = JumpHostSession(profile, password=password, key_passphrase=key_passphrase)
+        # SSH modes ("remote_ssh" or "ssh_tunnel"), supporting optional 2-hop jump host
+        ssh = JumpHostSession(
+            profile,
+            password=password,
+            key_passphrase=key_passphrase,
+            jump_password=jump_password,
+        )
         ssh.connect()
         self.ssh = ssh
 

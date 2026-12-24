@@ -157,6 +157,14 @@ class TestProfileStore(unittest.TestCase):
             self.assertEqual(m, len(b"\x00\x01binary-ok"))
             self.assertEqual(dst.read_bytes(), b"\x00\x01binary-ok")
 
+    def test_parse_jump_spec(self):
+        from app.ssh_tunnel import parse_jump_spec
+
+        self.assertEqual(parse_jump_spec("alice@jump.corp:2222"), ("alice", "jump.corp", 2222))
+        self.assertEqual(parse_jump_spec("bob@jump.corp"), ("bob", "jump.corp", 22))
+        self.assertEqual(parse_jump_spec("jump.corp", default_user="dev"), ("dev", "jump.corp", 22))
+        self.assertEqual(parse_jump_spec("jump.corp:2022", default_user="dev"), ("dev", "jump.corp", 2022))
+
 
 class TestK8sClientHelpers(unittest.TestCase):
     def test_remote_kubectl_cmd_quotes_tilde_safely(self):

@@ -37,7 +37,8 @@ class ConnectionProfile:
     ssh_user: str = ""
     ssh_key_path: str = ""
     use_ssh_agent: bool = True
-    proxy_jump: str = ""  # Optional secondary hop (e.g. user@bastion0)
+    proxy_jump: str = ""  # Optional jump host to reach ssh_host (e.g. user@jumphost or user@jumphost:22)
+    proxy_jump_key_path: str = ""  # Optional private key for jump host (defaults to ssh_key_path)
     # Kubeconfig settings
     remote_kubeconfig: str = "~/.kube/config"
     local_kubeconfig: str = "~/.kube/config"

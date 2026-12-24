@@ -36,6 +36,26 @@ def find_free_local_port() -> int:
         return int(s.getsockname()[1])
 
 
+def parse_jump_spec(spec: str, default_user: str = "") -> Tuple[str, str, int]:
+    """Parse a jump host string like 'user@host:2222', 'user@host', or 'host' into (user, host, port)."""
+    s = (spec or "").strip()
+    user = default_user
+    port = 22
+    if "@" in s:
+        user, s = s.rsplit("@", 1)
+    if ":" in s and not s.startswith("["):
+        host_part, port_part = s.rsplit(":", 1)
+        if port_part.isdigit():
+            s = host_part
+            port = int(port_part)
+    elif s.startswith("[") and "]:" in s:
+        host_part, port_part = s.rsplit("]:", 1)
+        s = host_part.lstrip("[")
+        if port_part.isdigit():
+            port = int(port_part)
+    return user.strip(), s.strip(), port
+
+
 class _ForwardServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -94,14 +114,17 @@ class JumpHostSession:
         profile: ConnectionProfile,
         password: Optional[str] = None,
         key_passphrase: Optional[str] = None,
+        jump_password: Optional[str] = None,
         prefer_openssh: bool = False,
     ) -> None:
         self.profile = profile
         self.password = password
         self.key_passphrase = key_passphrase
+        self.jump_password = jump_password
         self.prefer_openssh = prefer_openssh
 
-        self._client = None  # paramiko.SSHClient
+        self._client = None  # paramiko.SSHClient (target server)
+        self._jump_client = None  # paramiko.SSHClient (optional jump host hop)
         self._forward_server: Optional[_ForwardServer] = None
         self._forward_thread: Optional[threading.Thread] = None
         self._openssh_tunnel_proc: Optional[subprocess.Popen] = None
@@ -111,7 +134,7 @@ class JumpHostSession:
 
     @property
     def is_connected(self) -> bool:
-        if self.backend == "paramiko" and self._client is not None:
+        if self.backend.startswith("paramiko") and self._client is not None:
             transport = self._client.get_transport()
             return bool(transport and transport.is_active())
         if self.backend == "openssh":
@@ -120,24 +143,22 @@ class JumpHostSession:
 
     def connect(self) -> None:
         if not self.profile.ssh_host:
-            raise ValueError("Jump host SSH address is required.")
+            raise ValueError("Target server SSH address is required.")
 
-        # Use OpenSSH when explicitly requested, when ProxyJump/extra args are used,
-        # or when paramiko isn't installed.
+        # Use Paramiko natively for both single-hop and 2-hop (jump host -> target server)
+        # whenever installed, unless the user explicitly passes extra_ssh_args or prefers OpenSSH.
         must_use_openssh = (
             self.prefer_openssh
             or not HAS_PARAMIKO
-            or bool(self.profile.proxy_jump.strip())
             or bool(self.profile.extra_ssh_args.strip())
         )
         if must_use_openssh:
             if not shutil.which("ssh"):
                 raise RuntimeError(
                     "Neither 'paramiko' nor the system 'ssh' binary is available. "
-                    "Install paramiko (`pip install paramiko`) or ensure OpenSSH is on PATH."
+                    "Install paramiko or ensure OpenSSH is on PATH."
                 )
             self.backend = "openssh"
-            # Verify SSH connectivity early with a lightweight command.
             code, out, err = self.run_command("echo KUBEBASTION_OK", timeout=20)
             if code != 0 or "KUBEBASTION_OK" not in out:
                 raise RuntimeError(f"OpenSSH connection failed: {err.strip() or out.strip()}")
@@ -145,40 +166,115 @@ class JumpHostSession:
 
         self._connect_paramiko()
 
-    def _connect_paramiko(self) -> None:
+    def _make_paramiko_client(self):
         assert paramiko is not None
         client = paramiko.SSHClient()
+        client.load_system_host_keys()
         if self.profile.strict_host_key:
-            client.load_system_host_keys()
             client.set_missing_host_key_policy(paramiko.RejectPolicy())
         else:
-            client.load_system_host_keys()
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        return client
 
-        kwargs = {
-            "hostname": self.profile.ssh_host,
-            "port": int(self.profile.ssh_port or 22),
-            "timeout": 20,
-            "allow_agent": bool(self.profile.use_ssh_agent),
-            "look_for_keys": True,
-        }
-        if self.profile.ssh_user:
-            kwargs["username"] = self.profile.ssh_user
-        if self.profile.ssh_key_path:
-            key_path = os.path.expanduser(self.profile.ssh_key_path)
-            kwargs["key_filename"] = key_path
-        if self.password:
-            kwargs["password"] = self.password
-        if self.key_passphrase:
-            kwargs["passphrase"] = self.key_passphrase
+    def _connect_paramiko(self) -> None:
+        assert paramiko is not None
+        sock = None
+        jump_client = None
+        target_host = self.profile.ssh_host.strip()
+        target_port = int(self.profile.ssh_port or 22)
 
-        client.connect(**kwargs)
-        transport = client.get_transport()
-        if transport and self.profile.keepalive_seconds > 0:
-            transport.set_keepalive(int(self.profile.keepalive_seconds))
+        try:
+            # Optional Hop 1: connect to Jump Host first, then tunnel TCP to Target Server
+            if self.profile.proxy_jump.strip():
+                j_user, j_host, j_port = parse_jump_spec(
+                    self.profile.proxy_jump,
+                    default_user=self.profile.ssh_user,
+                )
+                if not j_host:
+                    raise ValueError("Jump host address is invalid.")
+                jump_client = self._make_paramiko_client()
+                j_kwargs = {
+                    "hostname": j_host,
+                    "port": j_port,
+                    "timeout": 20,
+                    "allow_agent": bool(self.profile.use_ssh_agent),
+                    "look_for_keys": True,
+                }
+                if j_user:
+                    j_kwargs["username"] = j_user
+                j_key = self.profile.proxy_jump_key_path.strip() or self.profile.ssh_key_path.strip()
+                if j_key:
+                    j_kwargs["key_filename"] = os.path.expanduser(j_key)
+                j_pw = self.jump_password if self.jump_password is not None else self.password
+                if j_pw:
+                    j_kwargs["password"] = j_pw
+                if self.key_passphrase:
+                    j_kwargs["passphrase"] = self.key_passphrase
 
-        self._client = client
-        self.backend = "paramiko"
+                try:
+                    jump_client.connect(**j_kwargs)
+                except Exception as exc:
+                    raise RuntimeError(f"Jump host ({j_host}:{j_port}) connection failed: {exc}") from exc
+
+                j_transport = jump_client.get_transport()
+                if j_transport is None or not j_transport.is_active():
+                    raise RuntimeError(f"Jump host ({j_host}:{j_port}) transport is not active.")
+                if self.profile.keepalive_seconds > 0:
+                    j_transport.set_keepalive(int(self.profile.keepalive_seconds))
+
+                try:
+                    sock = j_transport.open_channel(
+                        "direct-tcpip",
+                        (target_host, target_port),
+                        ("127.0.0.1", 0),
+                    )
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Jump host connected, but failed to reach target server "
+                        f"({target_host}:{target_port}): {exc}"
+                    ) from exc
+
+            # Hop 2 (or direct Hop 1 if no jump host): connect to Target Server
+            client = self._make_paramiko_client()
+            kwargs = {
+                "hostname": target_host,
+                "port": target_port,
+                "timeout": 20,
+                "allow_agent": bool(self.profile.use_ssh_agent),
+                "look_for_keys": True,
+            }
+            if sock is not None:
+                kwargs["sock"] = sock
+            if self.profile.ssh_user:
+                kwargs["username"] = self.profile.ssh_user
+            if self.profile.ssh_key_path:
+                kwargs["key_filename"] = os.path.expanduser(self.profile.ssh_key_path)
+            if self.password:
+                kwargs["password"] = self.password
+            if self.key_passphrase:
+                kwargs["passphrase"] = self.key_passphrase
+
+            try:
+                client.connect(**kwargs)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Target server ({target_host}:{target_port}) connection failed: {exc}"
+                ) from exc
+
+            transport = client.get_transport()
+            if transport and self.profile.keepalive_seconds > 0:
+                transport.set_keepalive(int(self.profile.keepalive_seconds))
+
+            self._jump_client = jump_client
+            self._client = client
+            self.backend = "paramiko-2hop" if jump_client is not None else "paramiko"
+        except Exception:
+            if jump_client is not None:
+                try:
+                    jump_client.close()
+                except Exception:
+                    pass
+            raise
 
     def _base_ssh_args(self) -> List[str]:
         args = ["ssh", "-T"]
@@ -205,7 +301,7 @@ class JumpHostSession:
 
     def run_command(self, remote_cmd: str, timeout: int = 30) -> Tuple[int, str, str]:
         with self._lock:
-            if self.backend == "paramiko":
+            if self.backend.startswith("paramiko"):
                 if self._client is None:
                     raise RuntimeError("SSH session is not connected.")
                 _, stdout, stderr = self._client.exec_command(remote_cmd, timeout=timeout)
@@ -239,7 +335,7 @@ class JumpHostSession:
     ) -> Tuple[int, bytes, str]:
         """Execute a remote command with binary-safe stdin/stdout (for pod file upload/download)."""
         with self._lock:
-            if self.backend == "paramiko":
+            if self.backend.startswith("paramiko"):
                 if self._client is None:
                     raise RuntimeError("SSH session is not connected.")
                 stdin, stdout, stderr = self._client.exec_command(remote_cmd, timeout=timeout)
@@ -311,7 +407,7 @@ class JumpHostSession:
             raise ValueError("Cluster API server host is empty.")
         local_port = find_free_local_port()
 
-        if self.backend == "paramiko":
+        if self.backend.startswith("paramiko"):
             if self._client is None:
                 raise RuntimeError("SSH session is not connected.")
             transport = self._client.get_transport()
@@ -402,4 +498,10 @@ class JumpHostSession:
             except Exception:
                 pass
             self._client = None
+        if self._jump_client is not None:
+            try:
+                self._jump_client.close()
+            except Exception:
+                pass
+            self._jump_client = None
         self.backend = ""

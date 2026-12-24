@@ -40,6 +40,7 @@ class ProfileManagerDialog(QDialog):
         self.chosen_profile: Optional[ConnectionProfile] = None
         self.chosen_password: Optional[str] = None
         self.chosen_passphrase: Optional[str] = None
+        self.chosen_jump_password: Optional[str] = None
         self._current_profile: Optional[ConnectionProfile] = None
 
         self.setWindowTitle("Connections — KubeDeck")
@@ -168,14 +169,14 @@ class ProfileManagerDialog(QDialog):
         ssh_layout.setHorizontalSpacing(12)
         ssh_layout.setVerticalSpacing(8)
 
-        ssh_header = self._section_title("SSH Bastion Settings")
+        ssh_header = self._section_title("Target Server (where kubectl / kubeconfig lives)")
         ssh_layout.addWidget(ssh_header, 0, 0, 1, 3)
 
-        ssh_layout.addWidget(self._field_label("Host"), 1, 0, 1, 2)
+        ssh_layout.addWidget(self._field_label("Server Host"), 1, 0, 1, 2)
         ssh_layout.addWidget(self._field_label("Port"), 1, 2)
 
         self.ssh_host_edit = QLineEdit()
-        self.ssh_host_edit.setPlaceholderText("bastion.company.internal")
+        self.ssh_host_edit.setPlaceholderText("k8s-cli-server.company.internal")
         ssh_layout.addWidget(self.ssh_host_edit, 2, 0, 1, 2)
 
         self.ssh_port_spin = QSpinBox()
@@ -183,39 +184,46 @@ class ProfileManagerDialog(QDialog):
         self.ssh_port_spin.setValue(22)
         ssh_layout.addWidget(self.ssh_port_spin, 2, 2)
 
-        ssh_layout.addWidget(self._field_label("Username"), 3, 0)
-        ssh_layout.addWidget(self._field_label("ProxyJump (-J, optional)"), 3, 1, 1, 2)
+        ssh_layout.addWidget(self._field_label("Server Username"), 3, 0)
+        ssh_layout.addWidget(self._field_label("Server Password (session only)"), 3, 1, 1, 2)
 
         self.ssh_user_edit = QLineEdit()
         self.ssh_user_edit.setPlaceholderText("your-username")
         ssh_layout.addWidget(self.ssh_user_edit, 4, 0)
 
-        self.proxy_jump_edit = QLineEdit()
-        self.proxy_jump_edit.setPlaceholderText("user@outer-bastion (optional second hop)")
-        ssh_layout.addWidget(self.proxy_jump_edit, 4, 1, 1, 2)
+        self.password_edit = QLineEdit()
+        self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password_edit.setPlaceholderText("Never saved to disk")
+        ssh_layout.addWidget(self.password_edit, 4, 1, 1, 2)
 
-        ssh_layout.addWidget(self._field_label("Private Key Path"), 5, 0, 1, 3)
+        ssh_layout.addWidget(self._field_label("Jump Host (optional, to reach server above)"), 5, 0)
+        ssh_layout.addWidget(self._field_label("Jump Password (optional, session only)"), 5, 1, 1, 2)
+
+        self.proxy_jump_edit = QLineEdit()
+        self.proxy_jump_edit.setPlaceholderText("user@jumphost:22 (leave blank if direct)")
+        ssh_layout.addWidget(self.proxy_jump_edit, 6, 0)
+
+        self.jump_password_edit = QLineEdit()
+        self.jump_password_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.jump_password_edit.setPlaceholderText("Blank = reuse server password")
+        ssh_layout.addWidget(self.jump_password_edit, 6, 1, 1, 2)
+
+        ssh_layout.addWidget(self._field_label("Private Key Path (optional)"), 7, 0, 1, 2)
+        ssh_layout.addWidget(self._field_label("Key Passphrase"), 7, 2)
+
         key_row = QHBoxLayout()
         self.ssh_key_edit = QLineEdit()
-        self.ssh_key_edit.setPlaceholderText("~/.ssh/id_ed25519 (leave blank to use SSH agent)")
+        self.ssh_key_edit.setPlaceholderText("~/.ssh/id_ed25519")
         browse_key_btn = QPushButton("Browse...")
         browse_key_btn.clicked.connect(self._browse_ssh_key)
         key_row.addWidget(self.ssh_key_edit, 1)
         key_row.addWidget(browse_key_btn)
-        ssh_layout.addLayout(key_row, 6, 0, 1, 3)
-
-        ssh_layout.addWidget(self._field_label("Password (session only)"), 7, 0)
-        ssh_layout.addWidget(self._field_label("Key Passphrase (session only)"), 7, 1, 1, 2)
-
-        self.password_edit = QLineEdit()
-        self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.password_edit.setPlaceholderText("Never saved to disk")
-        ssh_layout.addWidget(self.password_edit, 8, 0)
+        ssh_layout.addLayout(key_row, 8, 0, 1, 2)
 
         self.passphrase_edit = QLineEdit()
         self.passphrase_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.passphrase_edit.setPlaceholderText("Optional passphrase")
-        ssh_layout.addWidget(self.passphrase_edit, 8, 1, 1, 2)
+        self.passphrase_edit.setPlaceholderText("Optional")
+        ssh_layout.addWidget(self.passphrase_edit, 8, 2)
 
         flags_row = QHBoxLayout()
         self.agent_check = QCheckBox("Use SSH Agent / default keys")
@@ -362,6 +370,7 @@ class ProfileManagerDialog(QDialog):
         self.known_ns_edit.setText(p.known_namespaces or "")
         self.insecure_tls_check.setChecked(p.insecure_skip_tls_verify)
         self.password_edit.clear()
+        self.jump_password_edit.clear()
         self.passphrase_edit.clear()
 
     def _collect_profile(self) -> ConnectionProfile:
@@ -415,6 +424,7 @@ class ProfileManagerDialog(QDialog):
             return
         self.chosen_profile = p
         self.chosen_password = self.password_edit.text() or None
+        self.chosen_jump_password = self.jump_password_edit.text() or None
         self.chosen_passphrase = self.passphrase_edit.text() or None
         self.accept()
 
@@ -437,6 +447,7 @@ class ProfileManagerDialog(QDialog):
             p,
             password=self.password_edit.text() or None,
             key_passphrase=self.passphrase_edit.text() or None,
+            jump_password=self.jump_password_edit.text() or None,
         )
         try:
             session.connect()

@@ -587,6 +587,7 @@ class MainWindow(QMainWindow):
                 dlg.chosen_profile,
                 password=dlg.chosen_password,
                 passphrase=dlg.chosen_passphrase,
+                jump_password=dlg.chosen_jump_password,
             )
         else:
             self._rebuild_quick_profiles()
@@ -596,13 +597,19 @@ class MainWindow(QMainWindow):
         profile: ConnectionProfile,
         password: Optional[str] = None,
         passphrase: Optional[str] = None,
+        jump_password: Optional[str] = None,
     ) -> None:
         self._active_profile = profile
         self.connect_btn.setEnabled(False)
         self.statusBar().showMessage(f"Connecting to {profile.display_target()}...")
 
         def _do_connect():
-            return self.client.connect(profile, password=password, key_passphrase=passphrase)
+            return self.client.connect(
+                profile,
+                password=password,
+                key_passphrase=passphrase,
+                jump_password=jump_password,
+            )
 
         def _on_ok(result):
             self.connect_btn.setEnabled(True)

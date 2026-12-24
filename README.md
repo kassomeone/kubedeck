@@ -1,4 +1,4 @@
-# KubeDeck
+# Podline
 
 A modern **PySide6** desktop Kubernetes client with built-in **SSH bastion (jump host) support**, designed for organizations that restrict Kubernetes access behind an SSH host where the `kubeconfig` lives remotely.
 
@@ -52,13 +52,13 @@ python main.py
 
 ```powershell
 pip install pyinstaller
-pyinstaller --noconfirm --clean --windowed --name KubeDeck `
+pyinstaller --noconfirm --clean --onefile --windowed --name Podline `
   --collect-submodules paramiko `
   --hidden-import PySide6.QtSvg `
   main.py
 ```
 
-Output: `dist\KubeDeck\KubeDeck.exe`.
+Output: `dist\Podline.exe`.
 
 ## Tests
 

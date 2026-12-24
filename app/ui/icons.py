@@ -7,11 +7,12 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 _SVGS = {
-    "logo": """<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
-      <path d="M12 22V12"/>
-      <path d="M21 7l-9 5-9-5"/>
-      <circle cx="12" cy="12" r="2.2" fill="{c}" stroke="none"/>
+    "logo": """<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2.5" y="7" width="6.5" height="10" rx="2.5"/>
+      <rect x="15" y="7" width="6.5" height="10" rx="2.5"/>
+      <line x1="9" y1="12" x2="15" y2="12"/>
+      <circle cx="5.75" cy="12" r="1.2" fill="{c}" stroke="none"/>
+      <circle cx="18.25" cy="12" r="1.2" fill="{c}" stroke="none"/>
     </svg>""",
     "pods": """<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
@@ -134,6 +135,20 @@ _SVGS = {
       <line x1="18" y1="6" x2="6" y2="18"/>
       <line x1="6" y1="6" x2="18" y2="18"/>
     </svg>""",
+    "edit": """<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 20h9"/>
+      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>
+    </svg>""",
+    "code": """<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="16 18 22 12 16 6"/>
+      <polyline points="8 6 2 12 8 18"/>
+    </svg>""",
+    "logs": """<svg viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+      <polyline points="14 2 14 8 20 8"/>
+      <line x1="8" y1="13" x2="16" y2="13"/>
+      <line x1="8" y1="17" x2="14" y2="17"/>
+    </svg>""",
 }
 
 
@@ -148,14 +163,24 @@ def save_svg_file(name: str, color: str, path: str) -> str:
 
 
 def build_app_icon() -> QIcon:
-    """Build a crisp multi-size SAB KubeDeck app icon (SAB crimson tile + white cube)."""
+    """Build a crisp multi-size Podline app icon (teal-blue squircle + connected pod line)."""
     app_svg = """<svg viewBox="0 0 64 64" fill="none">
-      <rect x="2" y="2" width="60" height="60" rx="14" fill="#DB0011"/>
-      <rect x="2" y="2" width="60" height="60" rx="14" stroke="#FF6B78" stroke-width="2" stroke-opacity="0.45"/>
-      <path d="M32 14L16 23v18l16 9 16-9V23L32 14z" stroke="#FFFFFF" stroke-width="3.2" stroke-linejoin="round"/>
-      <path d="M32 50V32" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
-      <path d="M48 23L32 32 16 23" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round"/>
-      <circle cx="32" cy="32" r="4" fill="#FFFFFF"/>
+      <defs>
+        <linearGradient id="podlineGrad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#06B6D4"/>
+          <stop offset="55%" stop-color="#0891B2"/>
+          <stop offset="100%" stop-color="#0369A1"/>
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#podlineGrad)"/>
+      <rect x="3" y="3" width="58" height="58" rx="15" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.28"/>
+      <line x1="25" y1="32" x2="39" y2="32" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="32" cy="32" r="3" fill="#E0F2FE"/>
+      <rect x="10" y="20" width="16" height="24" rx="6" fill="#FFFFFF" fill-opacity="0.18" stroke="#FFFFFF" stroke-width="3.2"/>
+      <rect x="38" y="20" width="16" height="24" rx="6" fill="#FFFFFF" fill-opacity="0.18" stroke="#FFFFFF" stroke-width="3.2"/>
+      <circle cx="18" cy="32" r="3.2" fill="#FFFFFF"/>
+      <circle cx="46" cy="32" r="3.2" fill="#FFFFFF"/>
+      <path d="M18 14v3M46 14v3M18 47v3M46 47v3" stroke="#E0F2FE" stroke-width="2.4" stroke-linecap="round" stroke-opacity="0.75"/>
     </svg>"""
     renderer = QSvgRenderer(QByteArray(app_svg.encode("utf-8")))
     result = QIcon()

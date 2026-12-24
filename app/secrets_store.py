@@ -46,7 +46,7 @@ def protect_text(plaintext: str) -> str:
     kernel32 = ctypes.windll.kernel32
     ok = crypt32.CryptProtectData(
         ctypes.byref(in_blob),
-        "KubeDeck",
+        "Podline",
         None,
         None,
         None,

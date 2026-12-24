@@ -37,6 +37,7 @@ from app.theme import build_qss
 from app.ui import icons
 from app.ui.detail_drawer import DetailDrawer
 from app.ui.profile_dialog import ProfileManagerDialog
+from app.ui.resource_sidebar import ResourceSidebar
 from app.ui.resource_table import ResourceTable
 from app.workers import FunctionWorker
 
@@ -59,7 +60,7 @@ def load_ui_theme() -> str:
                 return str(data["theme"])
     except (OSError, json.JSONDecodeError):
         pass
-    return "dark"
+    return "light"
 
 
 def save_ui_theme(theme: str) -> None:
@@ -77,7 +78,7 @@ def _apply_theme_qss(app, theme: str) -> None:
     chevron_path = icons.save_svg_file("chevron_down", chevron_color, str(asset_dir / f"chevron_down_{theme}.svg"))
     check_path = icons.save_svg_file("check", "#FFFFFF", str(asset_dir / "check.svg"))
     close_path = icons.save_svg_file("close", close_color, str(asset_dir / f"close_{theme}.svg"))
-    close_hover_path = icons.save_svg_file("close", "#DB0011", str(asset_dir / "close_hover.svg"))
+    close_hover_path = icons.save_svg_file("close", "#0891B2", str(asset_dir / "close_hover.svg"))
     app.setStyleSheet(
         build_qss(
             chevron_svg=chevron_path,
@@ -93,8 +94,8 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self._theme = load_ui_theme()
-        self.setWindowTitle("KubeDeck")
-        self.setWindowIcon(icons.icon("logo", "#DB0011", 32))
+        self.setWindowTitle("Podline")
+        self.setWindowIcon(icons.build_app_icon())
         self.resize(1380, 860)
 
         self.store = ProfileStore()
@@ -157,12 +158,12 @@ class MainWindow(QMainWindow):
 
         # Brand mark
         logo_lbl = QLabel()
-        logo_lbl.setPixmap(icons.render_pixmap("logo", "#DB0011", 20))
+        logo_lbl.setPixmap(icons.render_pixmap("logo", "#0891B2", 20))
         layout.addWidget(logo_lbl)
 
         brand_col = QVBoxLayout()
         brand_col.setSpacing(0)
-        brand_title = QLabel("KubeDeck")
+        brand_title = QLabel("Podline")
         brand_title.setObjectName("BrandTitle")
         brand_sub = QLabel("Kubernetes Client")
         brand_sub.setObjectName("BrandSub")
@@ -243,7 +244,7 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self) -> QFrame:
         panel = QFrame()
         panel.setObjectName("SidebarPanel")
-        panel.setFixedWidth(212)
+        panel.setFixedWidth(168)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 6, 0, 0)
         layout.setSpacing(0)
@@ -269,7 +270,9 @@ class MainWindow(QMainWindow):
                 layout.addWidget(btn)
 
         self._nav_buttons["pods"].setChecked(True)
-        self._nav_buttons["pods"].setIcon(icons.icon("pods", "#FF5C6C", 14))
+        self._nav_buttons["pods"].setIcon(
+            icons.icon("pods", "#0891B2" if self._theme == "light" else "#22D3EE", 14)
+        )
 
         layout.addStretch()
 
@@ -277,9 +280,9 @@ class MainWindow(QMainWindow):
         footer = QFrame()
         footer.setObjectName("SidebarFooter")
         fl = QVBoxLayout(footer)
-        fl.setContentsMargins(14, 10, 14, 12)
+        fl.setContentsMargins(10, 8, 10, 10)
         fl.setSpacing(4)
-        self.drawer_toggle_btn = QPushButton(" Toggle Inspector")
+        self.drawer_toggle_btn = QPushButton(" Inspector")
         self.drawer_toggle_btn.setObjectName("GhostButton")
         self.drawer_toggle_btn.setIcon(icons.icon("terminal", "#9AA5B1", 14))
         self.drawer_toggle_btn.setIconSize(QSize(14, 14))
@@ -304,7 +307,7 @@ class MainWindow(QMainWindow):
         card_layout.setSpacing(14)
 
         icon_lbl = QLabel()
-        icon_lbl.setPixmap(icons.render_pixmap("logo", "#DB0011", 40))
+        icon_lbl.setPixmap(icons.render_pixmap("logo", "#0891B2", 40))
         icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         card_layout.addWidget(icon_lbl)
 
@@ -382,7 +385,7 @@ class MainWindow(QMainWindow):
             rl.setContentsMargins(14, 10, 14, 10)
 
             ic = QLabel()
-            ic.setPixmap(icons.render_pixmap("bastion", "#FF5C6C", 16))
+            ic.setPixmap(icons.render_pixmap("bastion", "#0891B2" if self._theme == "light" else "#22D3EE", 16))
             rl.addWidget(ic)
 
             info = QVBoxLayout()
@@ -497,7 +500,34 @@ class MainWindow(QMainWindow):
         self.v_splitter.setStretchFactor(1, 2)
         self.v_splitter.setSizes([470, 250])
 
-        layout.addWidget(self.v_splitter, 1)
+        # Horizontal splitter: main workspace (table + bottom drawer) | right inspector sidebar
+        self.h_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.h_splitter.addWidget(self.v_splitter)
+
+        self.resource_sidebar = ResourceSidebar(theme=self._theme)
+        self.resource_sidebar.close_requested.connect(lambda: self.resource_sidebar.setVisible(False))
+        self.resource_sidebar.refresh_requested.connect(self._reload_sidebar)
+        self.resource_sidebar.raw_yaml_requested.connect(
+            lambda _k, name, ns: self._on_table_action("yaml", name, ns)
+        )
+        self.resource_sidebar.logs_requested.connect(
+            lambda _k, name, ns: self._on_table_action("logs", name, ns)
+        )
+        self.resource_sidebar.console_requested.connect(
+            lambda _k, name, ns: self._on_table_action("console", name, ns)
+        )
+        self.resource_sidebar.delete_requested.connect(
+            lambda _k, name, ns: self._on_table_action("delete", name, ns)
+        )
+        self.resource_sidebar.save_requested.connect(self._apply_sidebar_yaml)
+        self.resource_sidebar.setVisible(False)
+        self.h_splitter.addWidget(self.resource_sidebar)
+
+        self.h_splitter.setStretchFactor(0, 5)
+        self.h_splitter.setStretchFactor(1, 4)
+        self.h_splitter.setSizes([680, 500])
+
+        layout.addWidget(self.h_splitter, 1)
         return page
 
     def _build_statusbar(self) -> None:
@@ -520,16 +550,20 @@ class MainWindow(QMainWindow):
         if app is not None:
             _apply_theme_qss(app, self._theme)
         self.table.set_theme(self._theme)
+        self.resource_sidebar.set_theme(self._theme)
         self._update_theme_btn_icon()
 
     def _select_resource_type(self, spec_key: str) -> None:
         for k, btn in self._nav_buttons.items():
             active = k == spec_key
             btn.setChecked(active)
-            btn.setIcon(icons.icon(k, "#FF5C6C" if active else "#6E7681", 14))
+            active_color = "#0891B2" if self._theme == "light" else "#22D3EE"
+            inactive_color = "#64748B"
+            btn.setIcon(icons.icon(k, active_color if active else inactive_color, 14))
         self._current_spec_key = spec_key
         spec = RESOURCE_SPEC_BY_KEY[spec_key]
         self.table_title.setText(spec.label)
+        self.resource_sidebar.setVisible(False)
         if self.client.is_connected:
             self._refresh_resources()
 
@@ -912,10 +946,66 @@ class MainWindow(QMainWindow):
         self.summary_bar.setVisible(True)
 
     def _on_row_selected(self, name: str, ns: str) -> None:
-        # Track selection only; do NOT auto-open or fetch inspector tabs until
-        # the user explicitly right-clicks a resource and selects an action.
         self._selected_name = name
-        self._selected_ns = ns or ("" if self._current_namespace == "__all__" else self._current_namespace)
+        resolved_ns = ns or ("" if self._current_namespace == "__all__" else self._current_namespace)
+        self._selected_ns = resolved_ns
+        if not name or not self.client.is_connected:
+            return
+        self._load_sidebar_for(self._current_spec_key, name, resolved_ns)
+
+    def _reload_sidebar(self) -> None:
+        if self._selected_name and self.client.is_connected:
+            self._load_sidebar_for(self._current_spec_key, self._selected_name, self._selected_ns)
+
+    def _load_sidebar_for(self, spec_key: str, name: str, ns: str) -> None:
+        self.resource_sidebar.setVisible(True)
+        self.resource_sidebar.set_loading(spec_key, name, ns)
+
+        def _on_ok(details: dict) -> None:
+            if (
+                self._current_spec_key != spec_key
+                or self._selected_name != name
+                or self._selected_ns != ns
+            ):
+                return
+            self.resource_sidebar.set_details(
+                spec_key,
+                name,
+                ns,
+                details["object"],
+                details["events"],
+                details["services"],
+            )
+
+        def _on_err(err: str) -> None:
+            if self._selected_name != name:
+                return
+            self.resource_sidebar.set_error(err)
+            self.statusBar().showMessage(f"Inspector error: {err}")
+
+        self._run_async(
+            lambda: self.client.get_resource_details(spec_key, name, ns),
+            _on_ok,
+            on_err=_on_err,
+            status_msg=f"Inspecting {name}...",
+        )
+
+    def _apply_sidebar_yaml(self, yaml_text: str) -> None:
+        def _on_ok(msg: str) -> None:
+            self.statusBar().showMessage(msg)
+            self._refresh_resources()
+            self._reload_sidebar()
+
+        def _on_err(err: str) -> None:
+            QMessageBox.warning(self, "Apply Failed", str(err))
+            self.statusBar().showMessage(f"Apply failed: {err}")
+
+        self._run_async(
+            lambda: self.client.apply_yaml(yaml_text),
+            _on_ok,
+            on_err=_on_err,
+            status_msg="Applying changes...",
+        )
 
     def _on_table_action(self, action: str, name: str, ns: str) -> None:
         self._selected_name = name
@@ -987,7 +1077,13 @@ class MainWindow(QMainWindow):
             if confirm == QMessageBox.StandardButton.Yes:
                 self._run_async(
                     lambda: self.client.delete_resource(self._current_spec_key, name, resolved_ns),
-                    lambda msg: (self.statusBar().showMessage(msg), self._refresh_resources()),
+                    lambda msg: (
+                        self.resource_sidebar.setVisible(False)
+                        if self._selected_name == name
+                        else None,
+                        self.statusBar().showMessage(msg),
+                        self._refresh_resources(),
+                    ),
                     status_msg=f"Deleting {name}...",
                 )
 

@@ -45,7 +45,7 @@ class ProfileManagerDialog(QDialog):
         self.chosen_jump_password: Optional[str] = None
         self._current_profile: Optional[ConnectionProfile] = None
 
-        self.setWindowTitle("Connections — KubeDeck")
+        self.setWindowTitle("Connections — Podline")
         self.resize(980, 680)
         self._build_ui()
         self._reload_list(select_id=selected_id)
@@ -75,7 +75,7 @@ class ProfileManagerDialog(QDialog):
 
         brand_row = QHBoxLayout()
         logo = QLabel()
-        logo.setPixmap(icons.render_pixmap("bastion", "#DB0011", 18))
+        logo.setPixmap(icons.render_pixmap("bastion", "#0891B2", 18))
         brand_row.addWidget(logo)
         title = QLabel("Connections")
         title.setObjectName("DialogTitle")

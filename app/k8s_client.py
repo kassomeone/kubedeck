@@ -675,3 +675,73 @@ class K8sClient:
         if code != 0:
             raise RuntimeError(err.strip() or out.strip() or "Rollout restart failed.")
         return out.strip() or "Restart triggered."
+
+    def get_resource_json(self, spec_key: str, name: str, namespace: str) -> dict:
+        spec = RESOURCE_SPEC_BY_KEY[spec_key]
+        args = ["get", spec.kubectl_type, name, "-o", "json"]
+        if spec.namespaced and namespace:
+            args.extend(["-n", namespace])
+        code, out, err = self.run_kubectl(args)
+        if code != 0:
+            raise RuntimeError(err.strip() or out.strip() or "Failed to fetch resource details.")
+        return json.loads(out)
+
+    def get_resource_events(self, spec_key: str, name: str, namespace: str) -> List[dict]:
+        spec = RESOURCE_SPEC_BY_KEY[spec_key]
+        args = [
+            "get",
+            "events",
+            f"--field-selector=involvedObject.name={name}",
+            "-o",
+            "json",
+        ]
+        if spec.namespaced and namespace:
+            args.extend(["-n", namespace])
+        code, out, _err = self.run_kubectl(args, timeout=20)
+        if code != 0 or not out.strip():
+            return []
+        try:
+            items = json.loads(out).get("items", []) or []
+        except json.JSONDecodeError:
+            return []
+        items.sort(
+            key=lambda ev: ev.get("lastTimestamp")
+            or ev.get("eventTime")
+            or ev.get("metadata", {}).get("creationTimestamp")
+            or "",
+            reverse=True,
+        )
+        return items
+
+    def get_matching_services(self, labels: dict, namespace: str) -> List[dict]:
+        if not labels or not namespace:
+            return []
+        args = ["get", "services", "-n", namespace, "-o", "json"]
+        code, out, _err = self.run_kubectl(args, timeout=20)
+        if code != 0 or not out.strip():
+            return []
+        try:
+            items = json.loads(out).get("items", []) or []
+        except json.JSONDecodeError:
+            return []
+        matched: List[dict] = []
+        for svc in items:
+            selector = (svc.get("spec") or {}).get("selector") or {}
+            if selector and all(labels.get(k) == v for k, v in selector.items()):
+                matched.append(svc)
+        return matched
+
+    def get_resource_details(self, spec_key: str, name: str, namespace: str) -> dict:
+        """Fetch structured JSON, related events, and matching services for the inspector sidebar."""
+        obj = self.get_resource_json(spec_key, name, namespace)
+        events = self.get_resource_events(spec_key, name, namespace)
+        services: List[dict] = []
+        if spec_key == "pods":
+            labels = (obj.get("metadata") or {}).get("labels") or {}
+            services = self.get_matching_services(labels, namespace)
+        elif spec_key in ("deployments", "statefulsets", "daemonsets"):
+            pod_labels = (
+                ((obj.get("spec") or {}).get("template") or {}).get("metadata") or {}
+            ).get("labels") or {}
+            services = self.get_matching_services(pod_labels, namespace)
+        return {"object": obj, "events": events, "services": services}

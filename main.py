@@ -1,4 +1,4 @@
-"""Entry point for KubeDeck PySide6 desktop Kubernetes client."""
+"""Entry point for Podline PySide6 desktop Kubernetes client."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ def _set_windows_app_id() -> None:
     if sys.platform == "win32":
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                "kubedeck.desktop.client"
+                "podline.desktop.client"
             )
         except Exception:
             pass
@@ -24,7 +24,7 @@ def _set_windows_app_id() -> None:
 def main() -> int:
     _set_windows_app_id()
     app = QApplication(sys.argv)
-    app.setApplicationName("KubeDeck")
+    app.setApplicationName("Podline")
 
     app_icon = icons.build_app_icon()
     app.setWindowIcon(app_icon)

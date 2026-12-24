@@ -1,6 +1,6 @@
-# KubeDeck — Direct Wheel (`.whl`) Download Links (Windows x64)
+# Podline — Direct Wheel (`.whl`) Download Links (Windows x64)
 
-All direct `files.pythonhosted.org` `.whl` links for **KubeDeck** and its transitive (peer) dependencies.
+All direct `files.pythonhosted.org` `.whl` links for **Podline** and its transitive (peer) dependencies.
 
 ## 1. Universal / `abi3` Wheels (work on Python 3.10 – 3.14, `win_amd64`)
 

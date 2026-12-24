@@ -706,6 +706,17 @@ QLabel#SidebarVal {
     color: #E2E8F0;
     font-size: 12px;
 }
+
+QProgressBar#ThinLoader {
+    background-color: #1E2433;
+    border: none;
+    border-radius: 1px;
+}
+
+QProgressBar#ThinLoader::chunk {
+    background-color: #22D3EE;
+    border-radius: 1px;
+}
 """
 
 LIGHT_QSS = """
@@ -1323,5 +1334,16 @@ QLabel#SidebarKey {
 QLabel#SidebarVal {
     color: #1E293B;
     font-size: 12px;
+}
+
+QProgressBar#ThinLoader {
+    background-color: #E2E8F0;
+    border: none;
+    border-radius: 1px;
+}
+
+QProgressBar#ThinLoader::chunk {
+    background-color: #0891B2;
+    border-radius: 1px;
 }
 """

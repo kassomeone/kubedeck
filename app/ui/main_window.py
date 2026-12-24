@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QSize, Qt, QThreadPool, QTimer
+from PySide6.QtCore import QEvent, QSize, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSplitter,
     QStackedWidget,
@@ -50,25 +52,61 @@ NAV_GROUPS = [
 
 
 UI_PREFS_PATH = Path.home() / ".config" / "kubebastion" / "ui_prefs.json"
+IDLE_DISCONNECT_MINUTES = 15
+IDLE_DISCONNECT_SECONDS = IDLE_DISCONNECT_MINUTES * 60
 
 
-def load_ui_theme() -> str:
+def _load_ui_prefs() -> dict:
     try:
         if UI_PREFS_PATH.exists():
             data = json.loads(UI_PREFS_PATH.read_text(encoding="utf-8"))
-            if data.get("theme") in ("dark", "light"):
-                return str(data["theme"])
+            if isinstance(data, dict):
+                return data
     except (OSError, json.JSONDecodeError):
         pass
-    return "light"
+    return {}
+
+
+def _save_ui_prefs(updates: dict) -> None:
+    try:
+        prefs = _load_ui_prefs()
+        prefs.update(updates)
+        UI_PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        UI_PREFS_PATH.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_ui_theme() -> str:
+    theme = _load_ui_prefs().get("theme")
+    return str(theme) if theme in ("dark", "light") else "light"
 
 
 def save_ui_theme(theme: str) -> None:
-    try:
-        UI_PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        UI_PREFS_PATH.write_text(json.dumps({"theme": theme}, indent=2), encoding="utf-8")
-    except OSError:
-        pass
+    _save_ui_prefs({"theme": theme})
+
+
+def load_last_namespace(profile_id: str = "") -> str:
+    prefs = _load_ui_prefs()
+    if profile_id:
+        per_profile = prefs.get("last_namespaces")
+        if isinstance(per_profile, dict) and per_profile.get(profile_id):
+            return str(per_profile[profile_id])
+    return str(prefs.get("last_namespace") or "")
+
+
+def save_last_namespace(namespace: str, profile_id: str = "") -> None:
+    if not namespace:
+        return
+    prefs = _load_ui_prefs()
+    updates: dict = {"last_namespace": namespace}
+    if profile_id:
+        per_profile = prefs.get("last_namespaces")
+        if not isinstance(per_profile, dict):
+            per_profile = {}
+        per_profile[profile_id] = namespace
+        updates["last_namespaces"] = per_profile
+    _save_ui_prefs(updates)
 
 
 def _apply_theme_qss(app, theme: str) -> None:
@@ -105,9 +143,11 @@ class MainWindow(QMainWindow):
         self._active_workers = set()
 
         self._current_spec_key = "pods"
-        self._current_namespace = "default"
+        self._current_namespace = load_last_namespace() or "default"
         self._selected_name = ""
         self._selected_ns = ""
+        self._list_req_id = 0
+        self._sidebar_req_id = 0
         self._active_profile: Optional[ConnectionProfile] = None
         self._nav_buttons: Dict[str, QPushButton] = {}
 
@@ -136,6 +176,16 @@ class MainWindow(QMainWindow):
         self._auto_timer = QTimer(self)
         self._auto_timer.setInterval(15000)
         self._auto_timer.timeout.connect(self._refresh_resources)
+
+        # Auto-disconnect after prolonged user inactivity
+        self._last_activity = time.monotonic()
+        self._idle_timer = QTimer(self)
+        self._idle_timer.setInterval(30000)
+        self._idle_timer.timeout.connect(self._check_idle_disconnect)
+        self._idle_timer.start()
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            app_inst.installEventFilter(self)
 
         self._set_connected_ui(False)
         self._rebuild_quick_profiles()
@@ -471,6 +521,15 @@ class MainWindow(QMainWindow):
         self.summary_bar.setVisible(False)
         layout.addWidget(self.summary_bar)
 
+        # Sleek indeterminate loading bar for resource list fetches
+        self.table_progress = QProgressBar()
+        self.table_progress.setObjectName("ThinLoader")
+        self.table_progress.setRange(0, 0)
+        self.table_progress.setTextVisible(False)
+        self.table_progress.setFixedHeight(3)
+        self.table_progress.setVisible(False)
+        layout.addWidget(self.table_progress)
+
         # Vertical splitter: table card + inspector drawer
         self.v_splitter = QSplitter(Qt.Orientation.Vertical)
 
@@ -505,7 +564,7 @@ class MainWindow(QMainWindow):
         self.h_splitter.addWidget(self.v_splitter)
 
         self.resource_sidebar = ResourceSidebar(theme=self._theme)
-        self.resource_sidebar.close_requested.connect(lambda: self.resource_sidebar.setVisible(False))
+        self.resource_sidebar.close_requested.connect(self._close_sidebar)
         self.resource_sidebar.refresh_requested.connect(self._reload_sidebar)
         self.resource_sidebar.raw_yaml_requested.connect(
             lambda _k, name, ns: self._on_table_action("yaml", name, ns)
@@ -523,9 +582,9 @@ class MainWindow(QMainWindow):
         self.resource_sidebar.setVisible(False)
         self.h_splitter.addWidget(self.resource_sidebar)
 
-        self.h_splitter.setStretchFactor(0, 5)
-        self.h_splitter.setStretchFactor(1, 4)
-        self.h_splitter.setSizes([680, 500])
+        self.h_splitter.setStretchFactor(0, 1)
+        self.h_splitter.setStretchFactor(1, 1)
+        self.h_splitter.setSizes([600, 560])
 
         layout.addWidget(self.h_splitter, 1)
         return page
@@ -563,9 +622,25 @@ class MainWindow(QMainWindow):
         self._current_spec_key = spec_key
         spec = RESOURCE_SPEC_BY_KEY[spec_key]
         self.table_title.setText(spec.label)
-        self.resource_sidebar.setVisible(False)
+        # Cancel any in-flight sidebar request and reset stale selection
+        self._close_sidebar()
+        # Clear stale rows from the previous menu immediately so they never
+        # masquerade as the newly selected resource type while loading.
+        show_ns_col = spec.namespaced and self._current_namespace == "__all__"
+        self.table.set_data(spec_key, spec.columns, [], show_ns_col, "")
+        self.count_label.setText("…")
+        self.summary_bar.setVisible(False)
         if self.client.is_connected:
             self._refresh_resources()
+        else:
+            self.table_progress.setVisible(False)
+            self.count_label.setText("0")
+
+    def _close_sidebar(self) -> None:
+        self._sidebar_req_id += 1
+        self._selected_name = ""
+        self._selected_ns = ""
+        self.resource_sidebar.setVisible(False)
 
     def _toggle_drawer(self) -> None:
         if not self.drawer.has_tabs():
@@ -663,7 +738,13 @@ class MainWindow(QMainWindow):
             self._populate_contexts(current_ctx, endpoints)
             self._set_connected_ui(True)
             self.statusBar().showMessage(f"Connected · {self.client.tunnel_info}")
-            self._load_namespaces(preferred=profile.default_namespace or "default")
+            preferred_ns = (
+                load_last_namespace(profile.id)
+                or profile.default_namespace
+                or "default"
+            )
+            self._load_namespaces(preferred=preferred_ns)
+            self._last_activity = time.monotonic()
 
         def _on_err(msg: str):
             self.connect_btn.setEnabled(True)
@@ -818,6 +899,8 @@ class MainWindow(QMainWindow):
             self.ns_combo.setCurrentIndex(idx)
             self.ns_combo.blockSignals(False)
             self._current_namespace = typed
+            pid = self._active_profile.id if self._active_profile else ""
+            save_last_namespace(typed, pid)
             self._remember_known_namespace(typed)
             self.statusBar().showMessage(f"Added verified namespace '{typed}'.")
             self._refresh_resources()
@@ -856,12 +939,34 @@ class MainWindow(QMainWindow):
 
         self._run_async(_do_switch, _on_ok, status_msg=f"Switching context to {ctx}...")
 
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() in (
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.KeyPress,
+            QEvent.Type.Wheel,
+        ):
+            self._last_activity = time.monotonic()
+        return super().eventFilter(obj, event)
+
+    def _check_idle_disconnect(self) -> None:
+        if not self.client.is_connected:
+            return
+        idle_secs = time.monotonic() - self._last_activity
+        if idle_secs >= IDLE_DISCONNECT_SECONDS:
+            self._close_sidebar()
+            self._disconnect()
+            self.statusBar().showMessage(
+                f"Auto-disconnected after {IDLE_DISCONNECT_MINUTES} min of inactivity."
+            )
+
     def _on_namespace_changed(self, _idx: int) -> None:
         if not self.client.is_connected:
             return
         ns = self.ns_combo.currentData()
         if ns:
             self._current_namespace = str(ns)
+            pid = self._active_profile.id if self._active_profile else ""
+            save_last_namespace(self._current_namespace, pid)
             self._refresh_resources()
 
     def _toggle_auto_refresh(self, checked: bool) -> None:
@@ -876,22 +981,36 @@ class MainWindow(QMainWindow):
     def _refresh_resources(self) -> None:
         if not self.client.is_connected:
             return
+        self._list_req_id += 1
+        req_id = self._list_req_id
         spec_key = self._current_spec_key
         spec = RESOURCE_SPEC_BY_KEY[spec_key]
         ns = self._current_namespace
         show_ns_col = spec.namespaced and ns == "__all__"
 
+        self.table_progress.setVisible(True)
+
         def _on_ok(rows):
-            if spec_key != self._current_spec_key:
+            if req_id != self._list_req_id or spec_key != self._current_spec_key:
                 return
+            self.table_progress.setVisible(False)
             self.table.set_data(spec_key, spec.columns, rows, show_ns_col, self.filter_edit.text())
             self.count_label.setText(str(len(rows)))
             self.update_status_summary(spec_key, rows)
             self.statusBar().showMessage(f"Loaded {len(rows)} {spec.label} · {self.client.tunnel_info}")
 
+        def _on_err(err: str):
+            if req_id != self._list_req_id:
+                return
+            self.table_progress.setVisible(False)
+            self.count_label.setText("0")
+            self.statusBar().showMessage(f"Error loading {spec.label}: {err}")
+            QMessageBox.warning(self, f"Failed to load {spec.label}", str(err))
+
         self._run_async(
             lambda: self.client.list_resources(spec_key, ns),
             _on_ok,
+            on_err=_on_err,
             status_msg=f"Fetching {spec.label}...",
         )
 
@@ -955,37 +1074,60 @@ class MainWindow(QMainWindow):
 
     def _reload_sidebar(self) -> None:
         if self._selected_name and self.client.is_connected:
+            self.client.invalidate_caches()
             self._load_sidebar_for(self._current_spec_key, self._selected_name, self._selected_ns)
 
     def _load_sidebar_for(self, spec_key: str, name: str, ns: str) -> None:
+        self._sidebar_req_id += 1
+        req_id = self._sidebar_req_id
         self.resource_sidebar.setVisible(True)
         self.resource_sidebar.set_loading(spec_key, name, ns)
 
-        def _on_ok(details: dict) -> None:
-            if (
-                self._current_spec_key != spec_key
-                or self._selected_name != name
-                or self._selected_ns != ns
-            ):
+        def _on_primary_ok(obj: dict) -> None:
+            if req_id != self._sidebar_req_id or not self.resource_sidebar.isVisible():
                 return
+            # Render the resource immediately after 1 round-trip!
             self.resource_sidebar.set_details(
                 spec_key,
                 name,
                 ns,
-                details["object"],
-                details["events"],
-                details["services"],
+                obj,
+                [],
+                [],
+                still_loading_extras=True,
+            )
+            self.statusBar().showMessage(f"Loaded {name} · fetching events & services...")
+
+            # Fetch events + cached services in the background without blocking the UI
+            def _on_extras_ok(extras: dict) -> None:
+                if req_id != self._sidebar_req_id or not self.resource_sidebar.isVisible():
+                    return
+                self.resource_sidebar.update_enrichment(
+                    extras["events"],
+                    extras["services"],
+                )
+                self.statusBar().showMessage(f"Inspected {name}")
+
+            def _on_extras_err(_err: str) -> None:
+                if req_id != self._sidebar_req_id or not self.resource_sidebar.isVisible():
+                    return
+                self.resource_sidebar.loading_bar.setVisible(False)
+
+            self._run_async(
+                lambda: self.client.get_resource_enrichment(spec_key, name, ns, obj),
+                _on_extras_ok,
+                on_err=_on_extras_err,
             )
 
         def _on_err(err: str) -> None:
-            if self._selected_name != name:
+            if req_id != self._sidebar_req_id or not self.resource_sidebar.isVisible():
                 return
             self.resource_sidebar.set_error(err)
             self.statusBar().showMessage(f"Inspector error: {err}")
 
         self._run_async(
-            lambda: self.client.get_resource_details(spec_key, name, ns),
-            _on_ok,
+            lambda: self.client.get_resource_json(spec_key, name, ns),
+            _on_primary_ok,
             on_err=_on_err,
             status_msg=f"Inspecting {name}...",
         )

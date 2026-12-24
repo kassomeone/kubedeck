@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -437,7 +438,7 @@ class ResourceSidebar(QFrame):
     def __init__(self, theme: str = "light", parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("ResourceSidebar")
-        self.setMinimumWidth(450)
+        self.setMinimumWidth(520)
         self._theme = theme
         self._spec_key = ""
         self._name = ""
@@ -552,6 +553,15 @@ class ResourceSidebar(QFrame):
         root.addWidget(header)
         self._apply_header_icons()
 
+        # ── Sleek Indeterminate Loading Bar ──
+        self.loading_bar = QProgressBar()
+        self.loading_bar.setObjectName("ThinLoader")
+        self.loading_bar.setRange(0, 0)
+        self.loading_bar.setTextVisible(False)
+        self.loading_bar.setFixedHeight(3)
+        self.loading_bar.setVisible(False)
+        root.addWidget(self.loading_bar)
+
         # ── Sticky Edit Action Bar ──
         self.edit_bar = QFrame()
         self.edit_bar.setObjectName("SidebarEditBar")
@@ -620,6 +630,7 @@ class ResourceSidebar(QFrame):
         self.edit_btn.setChecked(False)
         self.edit_btn.setEnabled(False)
         self.edit_bar.setVisible(False)
+        self.loading_bar.setVisible(True)
         self._update_action_visibility(spec_key)
         self._apply_header_icons()
 
@@ -628,14 +639,15 @@ class ResourceSidebar(QFrame):
         self.ns_label.setText(namespace if namespace else "cluster-scoped")
         self.status_badge.setVisible(False)
         self._clear_body()
-        lbl = QLabel("Loading resource details…")
+        lbl = QLabel(f"Loading {name}…")
         lbl.setObjectName("Muted")
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl.setContentsMargins(0, 32, 0, 0)
+        lbl.setContentsMargins(0, 36, 0, 0)
         self.body_layout.addWidget(lbl)
         self.body_layout.addStretch()
 
     def set_error(self, message: str) -> None:
+        self.loading_bar.setVisible(False)
         self._clear_body()
         self.edit_btn.setEnabled(False)
         lbl = QLabel(f"Could not load details:\n{message}")
@@ -653,6 +665,7 @@ class ResourceSidebar(QFrame):
         obj: dict,
         events: List[dict],
         services: List[dict],
+        still_loading_extras: bool = False,
     ) -> None:
         self._spec_key = spec_key
         self._name = name
@@ -664,9 +677,18 @@ class ResourceSidebar(QFrame):
         self.edit_btn.setChecked(False)
         self.edit_btn.setEnabled(True)
         self.edit_bar.setVisible(False)
+        self.loading_bar.setVisible(still_loading_extras)
         self._update_action_visibility(spec_key)
         self._apply_header_icons()
         self._render()
+
+    def update_enrichment(self, events: List[dict], services: List[dict]) -> None:
+        """Merge background-loaded events & matching services without discarding unsaved edits."""
+        self._events = events or []
+        self._services = services or []
+        self.loading_bar.setVisible(False)
+        if self._obj is not None and not self._editing:
+            self._render()
 
     def _on_edit_toggled(self, checked: bool) -> None:
         if self._obj is None:

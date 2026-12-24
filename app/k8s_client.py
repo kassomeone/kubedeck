@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -225,6 +226,12 @@ class K8sClient:
         self.current_context: str = ""
         self.temp_kubeconfig_path: Optional[Path] = None
         self.tunnel_info: str = ""
+        # Cache services per namespace for 45s to avoid repeated SSH round-trips
+        self._svc_cache: Dict[str, Tuple[float, List[dict]]] = {}
+        self._svc_cache_ttl = 45.0
+
+    def invalidate_caches(self) -> None:
+        self._svc_cache.clear()
 
     @property
     def is_connected(self) -> bool:
@@ -342,6 +349,7 @@ class K8sClient:
         self.contexts = []
         self.current_context = ""
         self.tunnel_info = ""
+        self.invalidate_caches()
 
     def _build_remote_kubectl_cmd(self, args: List[str]) -> str:
         assert self.profile is not None
@@ -716,20 +724,40 @@ class K8sClient:
     def get_matching_services(self, labels: dict, namespace: str) -> List[dict]:
         if not labels or not namespace:
             return []
-        args = ["get", "services", "-n", namespace, "-o", "json"]
-        code, out, _err = self.run_kubectl(args, timeout=20)
-        if code != 0 or not out.strip():
-            return []
-        try:
-            items = json.loads(out).get("items", []) or []
-        except json.JSONDecodeError:
-            return []
+        now = time.monotonic()
+        cached = self._svc_cache.get(namespace)
+        if cached and (now - cached[0]) < self._svc_cache_ttl:
+            items = cached[1]
+        else:
+            args = ["get", "services", "-n", namespace, "-o", "json"]
+            code, out, _err = self.run_kubectl(args, timeout=20)
+            if code != 0 or not out.strip():
+                return []
+            try:
+                items = json.loads(out).get("items", []) or []
+            except json.JSONDecodeError:
+                return []
+            self._svc_cache[namespace] = (now, items)
         matched: List[dict] = []
         for svc in items:
             selector = (svc.get("spec") or {}).get("selector") or {}
             if selector and all(labels.get(k) == v for k, v in selector.items()):
                 matched.append(svc)
         return matched
+
+    def get_resource_enrichment(self, spec_key: str, name: str, namespace: str, obj: dict) -> dict:
+        """Fetch events and (cached) matching services after primary resource JSON is rendered."""
+        events = self.get_resource_events(spec_key, name, namespace)
+        services: List[dict] = []
+        if spec_key == "pods":
+            labels = (obj.get("metadata") or {}).get("labels") or {}
+            services = self.get_matching_services(labels, namespace)
+        elif spec_key in ("deployments", "statefulsets", "daemonsets"):
+            pod_labels = (
+                ((obj.get("spec") or {}).get("template") or {}).get("metadata") or {}
+            ).get("labels") or {}
+            services = self.get_matching_services(pod_labels, namespace)
+        return {"events": events, "services": services}
 
     def get_resource_details(self, spec_key: str, name: str, namespace: str) -> dict:
         """Fetch structured JSON, related events, and matching services for the inspector sidebar."""

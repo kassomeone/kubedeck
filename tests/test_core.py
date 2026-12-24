@@ -165,6 +165,26 @@ class TestProfileStore(unittest.TestCase):
         self.assertEqual(parse_jump_spec("jump.corp", default_user="dev"), ("dev", "jump.corp", 22))
         self.assertEqual(parse_jump_spec("jump.corp:2022", default_user="dev"), ("dev", "jump.corp", 2022))
 
+    def test_secrets_store_dpapi_roundtrip(self):
+        from app.secrets_store import SecretsStore, is_supported
+
+        if not is_supported():
+            self.skipTest("DPAPI only available on Windows")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "secrets.json"
+            store = SecretsStore(path)
+            store.set_profile_secrets("p1", password="s3cr3t-value", jump_password="jump-value")
+            # Ensure plaintext is NOT written to disk
+            raw_disk = path.read_text(encoding="utf-8")
+            self.assertNotIn("s3cr3t-value", raw_disk)
+            self.assertNotIn("jump-value", raw_disk)
+            self.assertTrue(store.has_any("p1"))
+            self.assertEqual(store.get("p1", "server"), "s3cr3t-value")
+            self.assertEqual(store.get("p1", "jump"), "jump-value")
+            self.assertIsNone(store.get("p1", "passphrase"))
+            store.delete_profile("p1")
+            self.assertFalse(store.has_any("p1"))
+
 
 class TestK8sClientHelpers(unittest.TestCase):
     def test_remote_kubectl_cmd_quotes_tilde_safely(self):

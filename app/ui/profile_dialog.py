@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.config_store import ConnectionProfile, ProfileStore
+from app.secrets_store import SecretsStore, is_supported as dpapi_supported
 from app.ssh_tunnel import HAS_PARAMIKO, JumpHostSession
 from app.ui import icons
 
@@ -36,6 +37,7 @@ class ProfileManagerDialog(QDialog):
     def __init__(self, store: ProfileStore, parent=None, selected_id: str = "") -> None:
         super().__init__(parent)
         self.store = store
+        self.secrets = SecretsStore()
         self.profiles: List[ConnectionProfile] = self.store.load()
         self.chosen_profile: Optional[ConnectionProfile] = None
         self.chosen_password: Optional[str] = None
@@ -243,6 +245,15 @@ class ProfileManagerDialog(QDialog):
         flags_row.addWidget(self.strict_check)
         flags_row.addStretch()
         ssh_layout.addLayout(flags_row, 11, 0, 1, 3)
+
+        self.remember_pw_check = QCheckBox(
+            "Remember passwords on this Windows account (encrypted via DPAPI)"
+        )
+        self.remember_pw_check.setVisible(dpapi_supported())
+        self.remember_pw_check.setToolTip(
+            "Encrypts passwords using Windows CryptProtectData tied to your login. Never stored as plaintext."
+        )
+        ssh_layout.addWidget(self.remember_pw_check, 12, 0, 1, 3)
         f.addWidget(self.ssh_section)
 
         # Kubeconfig Section
@@ -380,9 +391,16 @@ class ProfileManagerDialog(QDialog):
         self.default_ns_edit.setText(p.default_namespace or "default")
         self.known_ns_edit.setText(p.known_namespaces or "")
         self.insecure_tls_check.setChecked(p.insecure_skip_tls_verify)
-        self.password_edit.clear()
-        self.jump_password_edit.clear()
-        self.passphrase_edit.clear()
+        has_saved = dpapi_supported() and self.secrets.has_any(p.id)
+        self.remember_pw_check.setChecked(has_saved)
+        if has_saved:
+            self.password_edit.setText(self.secrets.get(p.id, "server") or "")
+            self.jump_password_edit.setText(self.secrets.get(p.id, "jump") or "")
+            self.passphrase_edit.setText(self.secrets.get(p.id, "passphrase") or "")
+        else:
+            self.password_edit.clear()
+            self.jump_password_edit.clear()
+            self.passphrase_edit.clear()
 
     def _collect_profile(self) -> ConnectionProfile:
         base_id = self._current_profile.id if self._current_profile else None
@@ -418,15 +436,31 @@ class ProfileManagerDialog(QDialog):
             return
         pid = self._current_profile.id
         self.profiles = self.store.delete(pid)
+        self.secrets.delete_profile(pid)
         self._current_profile = None
         self._reload_list()
 
     def _save_current(self) -> Optional[ConnectionProfile]:
+        # Capture secrets BEFORE _reload_list() triggers _populate_form().
+        remember = dpapi_supported() and self.remember_pw_check.isChecked()
+        password = self.password_edit.text() or None
+        jump_password = self.jump_password_edit.text() or None
+        passphrase = self.passphrase_edit.text() or None
+
         p = self._collect_profile()
         if p.mode in ("remote_ssh", "ssh_tunnel") and not p.ssh_host:
             QMessageBox.warning(self, "Missing Jump Host", "Please enter the jump host SSH address.")
             return None
         self.profiles = self.store.upsert(p)
+        if remember:
+            self.secrets.set_profile_secrets(
+                p.id,
+                password=password,
+                jump_password=jump_password,
+                passphrase=passphrase,
+            )
+        else:
+            self.secrets.delete_profile(p.id)
         self._reload_list(select_id=p.id)
         return p
 

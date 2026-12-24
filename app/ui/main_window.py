@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from app.config_store import ConnectionProfile, ProfileStore
 from app.k8s_client import RESOURCE_SPEC_BY_KEY, K8sClient
 from app.kubeconfig import ClusterEndpoint
+from app.secrets_store import SecretsStore
 from app.theme import build_qss
 from app.ui import icons
 from app.ui.detail_drawer import DetailDrawer
@@ -97,6 +98,7 @@ class MainWindow(QMainWindow):
         self.resize(1380, 860)
 
         self.store = ProfileStore()
+        self.secrets = SecretsStore()
         self.client = K8sClient()
         self.pool = QThreadPool.globalInstance()
         self._active_workers = set()
@@ -393,10 +395,18 @@ class MainWindow(QMainWindow):
 
             go = QPushButton("Connect")
             go.setCursor(Qt.CursorShape.PointingHandCursor)
-            go.clicked.connect(lambda _c, prof=p: self._connect_profile(prof))
+            go.clicked.connect(lambda _c, prof=p: self._quick_connect(prof))
             rl.addWidget(go)
 
             self.quick_profiles_layout.addWidget(row_card)
+
+    def _quick_connect(self, profile: ConnectionProfile) -> None:
+        self._connect_profile(
+            profile,
+            password=self.secrets.get(profile.id, "server"),
+            passphrase=self.secrets.get(profile.id, "passphrase"),
+            jump_password=self.secrets.get(profile.id, "jump"),
+        )
 
     def _build_workspace_page(self) -> QWidget:
         page = QFrame()

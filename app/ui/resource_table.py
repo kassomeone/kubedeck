@@ -137,7 +137,7 @@ class StatusPillDelegate(QStyledItemDelegate):
 
 
 class ResourceTable(QTableWidget):
-    row_selected = Signal(str, str)  # name, namespace
+    row_selected = Signal(str, str)  # name, namespace (left-click)
     action_requested = Signal(str, str, str)  # action_key, name, namespace
 
     def __init__(self, parent=None) -> None:
@@ -167,7 +167,6 @@ class ResourceTable(QTableWidget):
         self.setSortingEnabled(True)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._open_context_menu)
-        self.itemSelectionChanged.connect(self._on_selection_changed)
 
     def set_theme(self, theme: str) -> None:
         self._theme = theme
@@ -302,10 +301,26 @@ class ResourceTable(QTableWidget):
             return data[0], data[1]
         return None
 
-    def _on_selection_changed(self) -> None:
-        sel = self.selected_resource()
-        if sel:
-            self.row_selected.emit(sel[0], sel[1])
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        idx = self.indexAt(event.position().toPoint())
+        if not idx.isValid():
+            return
+        item = self.item(idx.row(), 0)
+        if not item:
+            return
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(data, tuple) and len(data) == 2:
+            self.row_selected.emit(data[0], data[1])
+
+    def _select_by_resource(self, name: str, ns: str) -> None:
+        for r in range(self.rowCount()):
+            item = self.item(r, 0)
+            if item and item.data(Qt.ItemDataRole.UserRole) == (name, ns):
+                self.selectRow(r)
+                return
 
     def _open_context_menu(self, pos) -> None:
         sel = self.selected_resource()

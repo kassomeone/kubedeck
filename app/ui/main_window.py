@@ -148,6 +148,10 @@ class MainWindow(QMainWindow):
         self._selected_ns = ""
         self._list_req_id = 0
         self._sidebar_req_id = 0
+        # Remember open sidebar item per resource menu: spec_key -> (name, namespace)
+        self._sidebar_state_by_type: Dict[str, tuple[str, str]] = {}
+        # Stale-while-revalidate cache for instant menu switching: (namespace, spec_key) -> rows
+        self._list_cache: Dict[tuple[str, str], list] = {}
         self._active_profile: Optional[ConnectionProfile] = None
         self._nav_buttons: Dict[str, QPushButton] = {}
 
@@ -386,7 +390,7 @@ class MainWindow(QMainWindow):
 
         cta_row = QHBoxLayout()
         cta_row.addStretch()
-        cta_btn = QPushButton("  Add Connection")
+        cta_btn = QPushButton("  Manage Connections")
         cta_btn.setObjectName("PrimaryButton")
         cta_btn.setIcon(icons.icon("bastion", "#FFFFFF", 16))
         cta_btn.setIconSize(QSize(16, 16))
@@ -573,7 +577,7 @@ class MainWindow(QMainWindow):
             lambda _k, name, ns: self._on_table_action("logs", name, ns)
         )
         self.resource_sidebar.console_requested.connect(
-            lambda _k, name, ns: self._on_table_action("console", name, ns)
+            lambda _k, name, ns: self._on_table_action("exec", name, ns)
         )
         self.resource_sidebar.delete_requested.connect(
             lambda _k, name, ns: self._on_table_action("delete", name, ns)
@@ -622,25 +626,42 @@ class MainWindow(QMainWindow):
         self._current_spec_key = spec_key
         spec = RESOURCE_SPEC_BY_KEY[spec_key]
         self.table_title.setText(spec.label)
-        # Cancel any in-flight sidebar request and reset stale selection
-        self._close_sidebar()
-        # Clear stale rows from the previous menu immediately so they never
-        # masquerade as the newly selected resource type while loading.
+        # Hide sidebar & cancel in-flight fetch without losing previous menu's saved item
+        self._hide_sidebar_temporarily()
         show_ns_col = spec.namespaced and self._current_namespace == "__all__"
-        self.table.set_data(spec_key, spec.columns, [], show_ns_col, "")
-        self.count_label.setText("…")
-        self.summary_bar.setVisible(False)
+        cached = self._list_cache.get((self._current_namespace, spec_key))
+        if cached is not None:
+            # Stale-while-revalidate: show last known list immediately, refresh in background
+            self.table.set_data(spec_key, spec.columns, cached, show_ns_col, self.filter_edit.text())
+            self.count_label.setText(str(len(cached)))
+            self.update_status_summary(spec_key, cached)
+            saved = self._sidebar_state_by_type.get(spec_key)
+            if saved and any(r_name == saved[0] and r_ns == saved[1] for r_name, r_ns, _c in cached):
+                self._selected_name, self._selected_ns = saved
+                self.table._select_by_resource(saved[0], saved[1])
+                self._load_sidebar_for(spec_key, saved[0], saved[1])
+        else:
+            # First visit: clear stale rows from the previous menu while loading
+            self.table.set_data(spec_key, spec.columns, [], show_ns_col, "")
+            self.count_label.setText("…")
+            self.summary_bar.setVisible(False)
         if self.client.is_connected:
             self._refresh_resources()
         else:
             self.table_progress.setVisible(False)
             self.count_label.setText("0")
 
-    def _close_sidebar(self) -> None:
+    def _hide_sidebar_temporarily(self) -> None:
         self._sidebar_req_id += 1
         self._selected_name = ""
         self._selected_ns = ""
         self.resource_sidebar.setVisible(False)
+
+    def _close_sidebar(self) -> None:
+        self._sidebar_state_by_type.pop(self._current_spec_key, None)
+        self._hide_sidebar_temporarily()
+        self.table.clearSelection()
+        self.table.setCurrentCell(-1, -1)
 
     def _toggle_drawer(self) -> None:
         if not self.drawer.has_tabs():
@@ -766,6 +787,9 @@ class MainWindow(QMainWindow):
         self.count_label.setText("0")
         self.drawer.close_all_tabs()
         self.drawer.setVisible(False)
+        self._sidebar_state_by_type.clear()
+        self._list_cache.clear()
+        self._hide_sidebar_temporarily()
         self._set_connected_ui(False)
         self.statusBar().showMessage("Disconnected.")
 
@@ -935,6 +959,8 @@ class MainWindow(QMainWindow):
 
         def _on_ok(info: str):
             self.tunnel_badge.setText(info)
+            self._list_cache.clear()
+            self._sidebar_state_by_type.clear()
             self._load_namespaces(preferred=self._current_namespace or "default")
 
         self._run_async(_do_switch, _on_ok, status_msg=f"Switching context to {ctx}...")
@@ -967,6 +993,8 @@ class MainWindow(QMainWindow):
             self._current_namespace = str(ns)
             pid = self._active_profile.id if self._active_profile else ""
             save_last_namespace(self._current_namespace, pid)
+            self._sidebar_state_by_type.clear()
+            self._hide_sidebar_temporarily()
             self._refresh_resources()
 
     def _toggle_auto_refresh(self, checked: bool) -> None:
@@ -991,6 +1019,7 @@ class MainWindow(QMainWindow):
         self.table_progress.setVisible(True)
 
         def _on_ok(rows):
+            self._list_cache[(ns, spec_key)] = list(rows)
             if req_id != self._list_req_id or spec_key != self._current_spec_key:
                 return
             self.table_progress.setVisible(False)
@@ -998,6 +1027,20 @@ class MainWindow(QMainWindow):
             self.count_label.setText(str(len(rows)))
             self.update_status_summary(spec_key, rows)
             self.statusBar().showMessage(f"Loaded {len(rows)} {spec.label} · {self.client.tunnel_info}")
+            # Restore this resource menu's previously opened sidebar if it still exists
+            saved = self._sidebar_state_by_type.get(spec_key)
+            if saved:
+                s_name, s_ns = saved
+                exists = any(r_name == s_name and r_ns == s_ns for r_name, r_ns, _cols in rows)
+                if exists:
+                    self._selected_name = s_name
+                    self._selected_ns = s_ns
+                    self.table._select_by_resource(s_name, s_ns)
+                    if not self.resource_sidebar.isVisible():
+                        self._load_sidebar_for(spec_key, s_name, s_ns)
+                else:
+                    self._sidebar_state_by_type.pop(spec_key, None)
+                    self._hide_sidebar_temporarily()
 
         def _on_err(err: str):
             if req_id != self._list_req_id:
@@ -1070,6 +1113,7 @@ class MainWindow(QMainWindow):
         self._selected_ns = resolved_ns
         if not name or not self.client.is_connected:
             return
+        self._sidebar_state_by_type[self._current_spec_key] = (name, resolved_ns)
         self._load_sidebar_for(self._current_spec_key, name, resolved_ns)
 
     def _reload_sidebar(self) -> None:

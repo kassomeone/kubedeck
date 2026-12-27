@@ -1,0 +1,87 @@
+{
+  "version": "0.2.1",
+  "min_base_version": "0.2.0",
+  "notes": "Added minimal delta Python updater (no .exe download required).",
+  "files": {
+    "app/__init__.py": {
+      "sha256": "3a1c8f4978fa724cbc6a9ed4fd1c7bd00b9a8c73791cfcc8602e71986edecabc",
+      "size": 103
+    },
+    "app/config_store.py": {
+      "sha256": "8afddafdd632312635fbcef09275d7a0dd1f3f110a0fc61a4bcb7934a21778df",
+      "size": 4976
+    },
+    "app/k8s_client.py": {
+      "sha256": "d7047f33d0fd5831b464b4f50d6c6c88b613858daf1121f9f9c68dd0273b5dfc",
+      "size": 31698
+    },
+    "app/kubeconfig.py": {
+      "sha256": "8e1b2f03a297a5958e3cd84762268ce504a43d7ca02345d6195096ceb4ffebe2",
+      "size": 4986
+    },
+    "app/secrets_store.py": {
+      "sha256": "cfeabcc7388917a4f7bdad2b6b2489f8f0616cc1f6a5aa8c71d0ad543477768e",
+      "size": 4949
+    },
+    "app/ssh_tunnel.py": {
+      "sha256": "893dbfaa53493eb00d62f7bb9b878621b7fa7437b7bd344cc93db759112764f3",
+      "size": 23550
+    },
+    "app/theme.py": {
+      "sha256": "d033dff6153449aadadbbba726c03524fcb931b754907d75298291ab081a4569",
+      "size": 24865
+    },
+    "app/ui/__init__.py": {
+      "sha256": "603ad18cda74a45b49ae16471edfe499a214b829746ca535538e09b2b76d3918",
+      "size": 34
+    },
+    "app/ui/detail_drawer.py": {
+      "sha256": "9bf15eddadbace73e0bdf0a106f25fc5605f2d0ca53b0af4a4d888e840646803",
+      "size": 25768
+    },
+    "app/ui/highlighter.py": {
+      "sha256": "eacccf33cd6fabbe02650c6811a2753954221586335e2b6798c2c93956e3c2b2",
+      "size": 5260
+    },
+    "app/ui/icons.py": {
+      "sha256": "375fac7e3cd38f236eae76d05734f22017ba68a29a48d23712070271983408fc",
+      "size": 11714
+    },
+    "app/ui/main_window.py": {
+      "sha256": "77bb9f6bdf8537a45cee203ec6d449361c28e3e7ac9baf1980ad60b5a652a550",
+      "size": 58248
+    },
+    "app/ui/profile_dialog.py": {
+      "sha256": "d6da1d8ddf80a9c51a73f542dfd2ea3cacaf90def76ec30f1588b46fd174be3b",
+      "size": 21451
+    },
+    "app/ui/resource_sidebar.py": {
+      "sha256": "bf30bc74dcbfca7f568fbf71e7e93aace44499a83d70e646b9e8954a66aa681e",
+      "size": 58120
+    },
+    "app/ui/resource_table.py": {
+      "sha256": "6017ec5ba32514903d8ab2b229643bd76730a1d990bc30b7b9e15f34837966eb",
+      "size": 15711
+    },
+    "app/ui/terminal_widget.py": {
+      "sha256": "635ea72de42e7fcde2823b39094c77e26990d23af053c0cef4fe9197fb202ac4",
+      "size": 10520
+    },
+    "app/ui/update_dialog.py": {
+      "sha256": "d679234b198ad910a77740e902d80ac3d918d73ba49a75874b8fac92411f63a6",
+      "size": 6113
+    },
+    "app/updater.py": {
+      "sha256": "3c754bc04729b101924c2dfd04da4393f866f2d272e8fc83a3f4deb9b19aa636",
+      "size": 9462
+    },
+    "app/version.py": {
+      "sha256": "d73b4b4bb017c313f7bd31e63c5d1aa3d28e354fce3ecf5e1861126301d3be49",
+      "size": 152
+    },
+    "app/workers.py": {
+      "sha256": "328a2f9059e515db210d114cf3f9d9b576547b6ec9aa6f0eddf5c05d7a86c175",
+      "size": 872
+    }
+  }
+}

@@ -5,10 +5,27 @@ from __future__ import annotations
 import ctypes
 import sys
 
+# Activate any downloaded delta code patch BEFORE importing app.ui.*
+from app.updater import clear_overlay, install_overlay_finder
+
+_overlay_active = install_overlay_finder()
+
 from PySide6.QtWidgets import QApplication
 
-from app.ui import icons
-from app.ui.main_window import MainWindow, _apply_theme_qss, load_ui_theme
+try:
+    from app.ui import icons
+    from app.ui.main_window import MainWindow, _apply_theme_qss, load_ui_theme
+except Exception:
+    # Safety net: if a downloaded patch fails to import, revert to built-in code.
+    if _overlay_active:
+        clear_overlay()
+        for mod_name in [k for k in list(sys.modules) if k == "app" or k.startswith("app.")]:
+            if mod_name not in ("app.version", "app.updater"):
+                sys.modules.pop(mod_name, None)
+        from app.ui import icons
+        from app.ui.main_window import MainWindow, _apply_theme_qss, load_ui_theme
+    else:
+        raise
 
 
 def _set_windows_app_id() -> None:

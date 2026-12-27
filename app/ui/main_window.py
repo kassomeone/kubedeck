@@ -41,6 +41,8 @@ from app.ui.detail_drawer import DetailDrawer
 from app.ui.profile_dialog import ProfileManagerDialog
 from app.ui.resource_sidebar import ResourceSidebar
 from app.ui.resource_table import ResourceTable
+from app.ui.update_dialog import UpdateDialog
+from app.updater import UpdatePlan, check_for_updates, get_installed_version
 from app.workers import FunctionWorker
 
 NAV_GROUPS = [
@@ -153,6 +155,7 @@ class MainWindow(QMainWindow):
         # Stale-while-revalidate cache for instant menu switching: (namespace, spec_key) -> rows
         self._list_cache: Dict[tuple[str, str], list] = {}
         self._active_profile: Optional[ConnectionProfile] = None
+        self._pending_update: Optional[UpdatePlan] = None
         self._nav_buttons: Dict[str, QPushButton] = {}
 
         root = QWidget()
@@ -194,6 +197,8 @@ class MainWindow(QMainWindow):
         self._set_connected_ui(False)
         self._rebuild_quick_profiles()
         self._setup_shortcuts()
+        # Silent background delta-update check shortly after startup
+        QTimer.singleShot(3000, self._check_updates_silently)
 
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: self.filter_edit.setFocus())
@@ -219,7 +224,7 @@ class MainWindow(QMainWindow):
         brand_col.setSpacing(0)
         brand_title = QLabel("Podline")
         brand_title.setObjectName("BrandTitle")
-        brand_sub = QLabel("Kubernetes Client")
+        brand_sub = QLabel(f"v{get_installed_version()}")
         brand_sub.setObjectName("BrandSub")
         brand_col.addWidget(brand_title)
         brand_col.addWidget(brand_sub)
@@ -270,6 +275,18 @@ class MainWindow(QMainWindow):
         self.status_badge.setFixedHeight(26)
         self.status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.status_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.update_btn = QPushButton("")
+        self.update_btn.setObjectName("GhostButton")
+        self.update_btn.setFixedHeight(26)
+        self.update_btn.setStyleSheet(
+            "background-color: #ECFEFF; color: #0E7490; border: 1px solid #A5F3FC; "
+            "border-radius: 13px; padding: 0 10px; font-size: 11px; font-weight: 700;"
+        )
+        self.update_btn.setToolTip("Delta code update available (no .exe download)")
+        self.update_btn.clicked.connect(self._open_update_dialog)
+        self.update_btn.setVisible(False)
+        layout.addWidget(self.update_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.theme_btn = QPushButton()
         self.theme_btn.setObjectName("GhostButton")
@@ -662,6 +679,24 @@ class MainWindow(QMainWindow):
         self._hide_sidebar_temporarily()
         self.table.clearSelection()
         self.table.setCurrentCell(-1, -1)
+
+    def _check_updates_silently(self) -> None:
+        def _on_ok(plan: UpdatePlan) -> None:
+            if plan.has_update and not plan.incompatible_base:
+                self._pending_update = plan
+                self.update_btn.setText(f"↑ v{plan.remote_version}")
+                self.update_btn.setToolTip(
+                    f"Update available: {len(plan.files_to_download)} file(s), {plan.size_kb:.1f} KB"
+                )
+                self.update_btn.setVisible(True)
+
+        self._run_async(check_for_updates, _on_ok, on_err=lambda _e: None)
+
+    def _open_update_dialog(self) -> None:
+        if self._pending_update is None:
+            return
+        dlg = UpdateDialog(self._pending_update, self)
+        dlg.exec()
 
     def _toggle_drawer(self) -> None:
         if not self.drawer.has_tabs():
